@@ -91,6 +91,7 @@ struct _GstDVBVideoSink
 	GstBaseSink element;
 
 	int fd;
+	unsigned int decoder;
 	int unlockfd[2];
 
 	gint h264_nal_len_size;

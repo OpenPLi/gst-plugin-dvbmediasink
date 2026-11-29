@@ -166,7 +166,8 @@ enum
 {
 	PROP_0,
 	PROP_SYNC,
-	PROP_LAST,
+	PROP_DECODER,
+	PROP_LAST
 };
 enum
 {
@@ -286,6 +287,20 @@ static gint64 gst_dvbvideosink_get_video_codec (GstDVBVideoSink *self);
 static void gst_dvbvideosink_set_property (GObject * object, guint prop_id, const GValue * value, GParamSpec * pspec);
 static void gst_dvbvideosink_get_property (GObject * object, guint prop_id, GValue * value, GParamSpec * pspec);
 
+/* The hardware decoder index is selectable (property "decoder") so a second
+ * instance can drive the PiP decoder (video1, /proc/stb/vmpeg/1). */
+static const char *video_device_path(GstDVBVideoSink *self, char *buf)
+{
+	sprintf(buf, "/dev/dvb/adapter0/video%u", self->decoder);
+	return buf;
+}
+
+static const char *fallback_framerate_path(GstDVBVideoSink *self, char *buf)
+{
+	sprintf(buf, "/proc/stb/vmpeg/%u/fallback_framerate", self->decoder);
+	return buf;
+}
+
 /* initialize the plugin's class */
 static void gst_dvbvideosink_class_init(GstDVBVideoSinkClass *self)
 {
@@ -307,6 +322,9 @@ static void gst_dvbvideosink_class_init(GstDVBVideoSinkClass *self)
 	g_object_class_install_property (gobject_class, PROP_SYNC,
 			g_param_spec_boolean ("sync", "Sync", "Sync on the clock", FALSE,
 					G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+	g_object_class_install_property (gobject_class, PROP_DECODER,
+			g_param_spec_uint ("decoder", "Decoder", "Index of the hardware video decoder (/dev/dvb/adapter0/videoN), 0 = primary, 1 = PiP",
+					0, 7, 0, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
 	gstbasesink_class->start = GST_DEBUG_FUNCPTR (gst_dvbvideosink_start);
 	gstbasesink_class->stop = GST_DEBUG_FUNCPTR (gst_dvbvideosink_stop);
@@ -382,6 +400,10 @@ static void gst_dvbvideosink_set_property (GObject * object, guint prop_id, cons
 	case PROP_SYNC:
 		GST_DEBUG_OBJECT(self, "ignoring attempt to change 'sync' to '%d'", g_value_get_boolean(value));
 		break;
+	case PROP_DECODER:
+		self->decoder = g_value_get_uint(value);
+		GST_INFO_OBJECT(self, "decoder set to %u", self->decoder);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 		break;
@@ -396,6 +418,9 @@ static void gst_dvbvideosink_get_property (GObject * object, guint prop_id, GVal
 	{
 	case PROP_SYNC:
 		g_value_set_boolean(value, gst_base_sink_get_sync(GST_BASE_SINK(object)));
+		break;
+	case PROP_DECODER:
+		g_value_set_uint(value, self->decoder);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -1721,9 +1746,10 @@ static gboolean gst_dvbvideosink_set_caps(GstBaseSink *basesink, GstCaps *caps)
 	if (self->stream_type != STREAMTYPE_UNKNOWN)
 	{
 		gint numerator, denominator;
+		char path_buf[64];
 		if (gst_structure_get_fraction (structure, "framerate", &numerator, &denominator))
 		{
-			FILE *f = fopen("/proc/stb/vmpeg/0/fallback_framerate", "w");
+			FILE *f = fopen(fallback_framerate_path(self, path_buf), "w");
 			if (f)
 			{
 				int valid_framerates[] = { 23976, 24000, 25000, 29970, 30000, 50000, 59940, 60000 };
@@ -1828,6 +1854,7 @@ static gboolean gst_dvbvideosink_start(GstBaseSink *basesink)
 {
 	GstDVBVideoSink *self = GST_DVBVIDEOSINK(basesink);
 	FILE *f = NULL;
+	char path_buf[64];
 
 	GST_DEBUG_OBJECT(self, "start");
 
@@ -1842,7 +1869,7 @@ static gboolean gst_dvbvideosink_start(GstBaseSink *basesink)
 
 	self->pesheader_buffer = gst_buffer_new_and_alloc(2048);
 
-	f = fopen("/proc/stb/vmpeg/0/fallback_framerate", "r");
+	f = fopen(fallback_framerate_path(self, path_buf), "r");
 	if (f)
 	{
 		fgets(self->saved_fallback_framerate, sizeof(self->saved_fallback_framerate), f);
@@ -1850,7 +1877,7 @@ static gboolean gst_dvbvideosink_start(GstBaseSink *basesink)
 		f = NULL;
 	}
 
-	self->fd = open("/dev/dvb/adapter0/video0", O_RDWR | O_NONBLOCK);
+	self->fd = open(video_device_path(self, path_buf), O_RDWR | O_NONBLOCK);
 
 	self->pts_written = FALSE;
 	self->lastpts = 0;
@@ -1868,6 +1895,7 @@ static gboolean gst_dvbvideosink_stop(GstBaseSink *basesink)
 {
 	GstDVBVideoSink *self = GST_DVBVIDEOSINK(basesink);
 	FILE *f = NULL;
+	char path_buf[64];
 	GST_DEBUG_OBJECT(self, "stop");
 	if (self->fd >= 0)
 	{
@@ -1912,7 +1940,7 @@ static gboolean gst_dvbvideosink_stop(GstBaseSink *basesink)
 		queue_pop(&self->queue);
 	}
 
-	f = fopen("/proc/stb/vmpeg/0/fallback_framerate", "w");
+	f = fopen(fallback_framerate_path(self, path_buf), "w");
 	if (f)
 	{
 		fputs(self->saved_fallback_framerate, f);
